@@ -42,6 +42,30 @@ class AddToConfigMapIntegrationTest : LightJavaCodeInsightFixtureTestCase() {
             }
             """.trimIndent()
         )
+        myFixture.addClass(
+            """
+            package org.springframework.boot.autoconfigure.condition;
+            public @interface ConditionalOnProperty {
+                String[] value() default {};
+                String prefix() default "";
+                String[] name() default {};
+                String havingValue() default "";
+                boolean matchIfMissing() default false;
+            }
+            """.trimIndent()
+        )
+        myFixture.addClass(
+            """
+            package org.springframework.scheduling.annotation;
+            public @interface Scheduled {
+                String cron() default "";
+                String zone() default "";
+                String fixedDelayString() default "";
+                String fixedRateString() default "";
+                String initialDelayString() default "";
+            }
+            """.trimIndent()
+        )
     }
 
     private fun checkActionEnabled(): Boolean {
@@ -362,5 +386,119 @@ class AddToConfigMapIntegrationTest : LightJavaCodeInsightFixtureTestCase() {
                     "  REDIS_HOST: \"redis.internal\""
             )
         )
+    }
+
+    fun testAddToConfigMapEnabledForConditionalOnPropertyAndScheduled() {
+        myFixture.addFileToProject(
+            "k8s/app-cm.yaml",
+            """
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: app-cm
+            data:
+              EXISTING_KEY: "1"
+            """.trimIndent()
+        )
+
+        myFixture.configureByText(
+            "ScheduledFeature.java",
+            """
+            import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+            import org.springframework.scheduling.annotation.Scheduled;
+
+            @ConditionalOnProperty(prefix = "feature.sync", name = "ena<caret>bled", havingValue = "true")
+            public class ScheduledFeature {
+                @Scheduled(cron = "${'$'}{sync.job.cron:0 */5 * * * *}")
+                public void runSync() {}
+            }
+            """.trimIndent()
+        )
+
+        val usageIndex = UsageIndexService.getInstance(project)
+
+        assertTrue("Expected action enabled on @ConditionalOnProperty", checkActionEnabled())
+        val condEl = myFixture.file.findElementAt(myFixture.caretOffset)!!
+        assertEquals(listOf("feature.sync.enabled"), usageIndex.extractKeysAtElement(condEl, myFixture.caretOffset))
+        assertEquals("true", usageIndex.extractDefaultValueAtElement(condEl, myFixture.caretOffset))
+
+        val schedOffset = myFixture.file.text.indexOf("sync.job.cron") + 3
+        myFixture.editor.caretModel.moveToOffset(schedOffset)
+        assertTrue("Expected action enabled on @Scheduled", checkActionEnabled())
+        val schedEl = myFixture.file.findElementAt(schedOffset)!!
+        assertEquals(listOf("sync.job.cron"), usageIndex.extractKeysAtElement(schedEl, schedOffset))
+        assertEquals("0 */5 * * * *", usageIndex.extractDefaultValueAtElement(schedEl, schedOffset))
+
+        val tooltips = myFixture.findAllGutters().mapNotNull { it.tooltipText }
+        assertTrue(
+            "Expected Add '+' gutter icon for FEATURE_SYNC_ENABLED, got: $tooltips",
+            tooltips.any { it == "Add 'FEATURE_SYNC_ENABLED' to K8s ConfigMap..." }
+        )
+        assertTrue(
+            "Expected Add '+' gutter icon for SYNC_JOB_CRON, got: $tooltips",
+            tooltips.any { it == "Add 'SYNC_JOB_CRON' to K8s ConfigMap..." }
+        )
+    }
+
+    fun testAddToConfigMapEnabledForKnownPlaceholderAnnotationsAndDisabledForUnknown() {
+        myFixture.addClass(
+            """
+            package org.springframework.kafka.annotation;
+            public @interface KafkaListener {
+                String[] topics() default {};
+            }
+            """.trimIndent()
+        )
+        myFixture.addClass(
+            """
+            package com.example;
+            public @interface CustomNote {
+                String value();
+            }
+            """.trimIndent()
+        )
+        myFixture.addFileToProject(
+            "k8s/app-cm.yaml",
+            """
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: app-cm
+            data:
+              EXISTING_KEY: "1"
+            """.trimIndent()
+        )
+
+        myFixture.configureByText(
+            "ListenerService.java",
+            """
+            import com.example.CustomNote;
+            import org.springframework.kafka.annotation.KafkaListener;
+
+            public class ListenerService {
+                @KafkaListener(topics = "${'$'}{kafka.missing.topic:orders}")
+                public void consume() {}
+
+                @CustomNote("${'$'}{not.a.config.key}")
+                public void documented() {}
+            }
+            """.trimIndent()
+        )
+
+        // Known annotation (@KafkaListener) -> enabled with default value
+        val kafkaOffset = myFixture.file.text.indexOf("kafka.missing.topic") + 3
+        myFixture.editor.caretModel.moveToOffset(kafkaOffset)
+        assertTrue("Expected Add action enabled on @KafkaListener", checkActionEnabled())
+        val usageIndex = UsageIndexService.getInstance(project)
+        val kafkaEl = myFixture.file.findElementAt(kafkaOffset)!!
+        assertEquals("orders", usageIndex.extractDefaultValueAtElement(kafkaEl, kafkaOffset))
+
+        // Unknown annotation (@CustomNote) -> disabled (no noisy Add action or '+' gutter)
+        val customOffset = myFixture.file.text.indexOf("not.a.config.key") + 3
+        myFixture.editor.caretModel.moveToOffset(customOffset)
+        assertFalse("Expected Add action disabled on unknown @CustomNote annotation", checkActionEnabled())
+
+        val tooltips = myFixture.findAllGutters().mapNotNull { it.tooltipText }
+        assertEquals(listOf("Add 'KAFKA_MISSING_TOPIC' to K8s ConfigMap..."), tooltips)
     }
 }

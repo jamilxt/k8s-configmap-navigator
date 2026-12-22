@@ -56,6 +56,42 @@ class ConfigMapNavigationIntegrationTest : LightJavaCodeInsightFixtureTestCase()
             public @interface Configuration {}
             """.trimIndent()
         )
+        myFixture.addClass(
+            """
+            package org.springframework.boot.autoconfigure.condition;
+            public @interface ConditionalOnProperty {
+                String[] value() default {};
+                String prefix() default "";
+                String[] name() default {};
+                String havingValue() default "";
+                boolean matchIfMissing() default false;
+            }
+            """.trimIndent()
+        )
+        myFixture.addClass(
+            """
+            package org.springframework.scheduling.annotation;
+            public @interface Scheduled {
+                String cron() default "";
+                String zone() default "";
+                long fixedDelay() default -1;
+                String fixedDelayString() default "";
+                long fixedRate() default -1;
+                String fixedRateString() default "";
+                long initialDelay() default -1;
+                String initialDelayString() default "";
+                String scheduler() default "";
+            }
+            """.trimIndent()
+        )
+        myFixture.addClass(
+            """
+            package org.springframework.scheduling.annotation;
+            public @interface Schedules {
+                Scheduled[] value();
+            }
+            """.trimIndent()
+        )
     }
 
     fun testConfigMapToSpringNavigationAndFindUsages() {
@@ -716,5 +752,288 @@ class ConfigMapNavigationIntegrationTest : LightJavaCodeInsightFixtureTestCase()
         val configClassGutters = myFixture.findAllGutters()
         // type (2 matches), url (1 match), expiry (1 match) => 3 fields with gutter icons
         assertTrue("Expected gutter icons on OnlineServiceConfig fields (type, url, expiry)", configClassGutters.size >= 3)
+    }
+
+    fun testConditionalOnPropertyAndScheduledUsagesAndNavigation() {
+        val configMapFile = myFixture.configureByText(
+            "feature-and-jobs-cm.yaml",
+            """
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: feature-jobs-config
+            data:
+              FEATURE_AUDIT_ENABLED: "true"
+              FEATURE_NOTIFICATIONS_EMAIL: "true"
+              FEATURE_NOTIFICATIONS_SMS: "false"
+              DIRECT_TOGGLE_ENABLED: "true"
+              JOBS_CLEANUP_CRON: "0 0 2 * * *"
+              JOBS_CLEANUP_ZONE: "UTC"
+              JOBS_SYNC_FIXED_DELAY: "5000"
+              JOBS_SYNC_INITIAL_DELAY: "1000"
+              JOBS_REPORT_FIXED_RATE: "60000"
+              JOBS_MULTI_ONE_CRON: "0 15 * * * *"
+              JOBS_MULTI_TWO_CRON: "0 45 * * * *"
+            """.trimIndent()
+        )
+
+        myFixture.addFileToProject(
+            "src/FeatureAndJobConfig.java",
+            """
+            import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+            import org.springframework.context.annotation.Bean;
+            import org.springframework.context.annotation.Configuration;
+            import org.springframework.scheduling.annotation.Scheduled;
+            import org.springframework.scheduling.annotation.Schedules;
+
+            @Configuration
+            @ConditionalOnProperty(prefix = "feature.audit", name = "enabled", havingValue = "true")
+            public class FeatureAndJobConfig {
+
+                @Bean
+                @ConditionalOnProperty(prefix = "feature.notifications.", name = {"email", "sms"}, havingValue = "true")
+                public String notificationBean() {
+                    return "ok";
+                }
+
+                @Bean
+                @ConditionalOnProperty("direct.toggle.enabled")
+                public String directToggleBean() {
+                    return "direct";
+                }
+
+                @Scheduled(cron = "${'$'}{jobs.cleanup.cron:0 0 * * * *}", zone = "${'$'}{jobs.cleanup.zone:UTC}")
+                public void cleanup() {}
+
+                @Scheduled(fixedDelayString = "${'$'}{jobs.sync.fixed-delay}", initialDelayString = "${'$'}{jobs.sync.initial-delay:500}")
+                public void sync() {}
+
+                @Scheduled(fixedRateString = "${'$'}{jobs.report.fixed-rate}")
+                public void report() {}
+
+                @Scheduled(cron = "0 0 0 * * *")
+                public void staticCronNoProperty() {}
+
+                @Schedules({
+                    @Scheduled(cron = "${'$'}{jobs.multi.one.cron}"),
+                    @Scheduled(cron = "${'$'}{jobs.multi.two.cron}")
+                })
+                public void multiScheduled() {}
+            }
+            """.trimIndent()
+        )
+
+        val usageIndex = UsageIndexService.getInstance(project)
+        val expectedKeys = listOf(
+            "FEATURE_AUDIT_ENABLED",
+            "FEATURE_NOTIFICATIONS_EMAIL",
+            "FEATURE_NOTIFICATIONS_SMS",
+            "DIRECT_TOGGLE_ENABLED",
+            "JOBS_CLEANUP_CRON",
+            "JOBS_CLEANUP_ZONE",
+            "JOBS_SYNC_FIXED_DELAY",
+            "JOBS_SYNC_INITIAL_DELAY",
+            "JOBS_REPORT_FIXED_RATE",
+            "JOBS_MULTI_ONE_CRON",
+            "JOBS_MULTI_TWO_CRON"
+        )
+        for (key in expectedKeys) {
+            val usages = usageIndex.findUsagesForConfigMapKey(key)
+            assertEquals("Expected 1 usage for ConfigMap key $key", 1, usages.size)
+        }
+
+        // Verify Find Usages (ReferencesSearch) and ConfigMap gutter icons
+        val yamlKeyValues = PsiTreeUtil.findChildrenOfType(configMapFile, YAMLKeyValue::class.java)
+        for (key in listOf("FEATURE_AUDIT_ENABLED", "FEATURE_NOTIFICATIONS_SMS", "JOBS_CLEANUP_CRON", "JOBS_SYNC_FIXED_DELAY")) {
+            val kv = yamlKeyValues.first { it.keyText == key }
+            val refs = ReferencesSearch.search(kv).findAll()
+            assertEquals("Expected ReferencesSearch to find usage for $key", 1, refs.size)
+        }
+        val cmGutters = myFixture.findAllGutters()
+        assertEquals("Expected gutter icons on all 11 ConfigMap keys", expectedKeys.size, cmGutters.size)
+
+        // Direction 2: From Java annotations -> ConfigMap
+        myFixture.configureByFile("src/FeatureAndJobConfig.java")
+        val handler = ConfigMapGotoDeclarationHandler()
+        val javaText = myFixture.file.text
+
+        // Clicking on specific array entry `"sms"` jumps only to FEATURE_NOTIFICATIONS_SMS
+        val smsOffset = javaText.indexOf("\"sms\"") + 2
+        val smsTargets = handler.getGotoDeclarationTargets(
+            myFixture.file.findElementAt(smsOffset),
+            smsOffset,
+            myFixture.editor
+        )
+        assertNotNull("Expected GotoDeclaration on @ConditionalOnProperty array element", smsTargets)
+        assertEquals(1, smsTargets!!.size)
+        assertEquals("FEATURE_NOTIFICATIONS_SMS", (smsTargets.first() as YAMLKeyValue).keyText)
+
+        // Clicking on `prefix = "feature.notifications."` resolves both email and sms keys
+        val prefixOffset = javaText.indexOf("feature.notifications.") + 4
+        val prefixTargets = handler.getGotoDeclarationTargets(
+            myFixture.file.findElementAt(prefixOffset),
+            prefixOffset,
+            myFixture.editor
+        )
+        assertNotNull("Expected GotoDeclaration on @ConditionalOnProperty prefix", prefixTargets)
+        assertEquals(
+            setOf("FEATURE_NOTIFICATIONS_EMAIL", "FEATURE_NOTIFICATIONS_SMS"),
+            prefixTargets!!.map { (it as YAMLKeyValue).keyText }.toSet()
+        )
+
+        // Clicking on `@ConditionalOnProperty` annotation name must NOT hijack navigation
+        val condAnnOffset = javaText.indexOf("@ConditionalOnProperty") + 5
+        assertNull(
+            "GotoDeclaration must NOT hijack @ConditionalOnProperty annotation name",
+            handler.getGotoDeclarationTargets(myFixture.file.findElementAt(condAnnOffset), condAnnOffset, myFixture.editor)
+        )
+
+        // Clicking on specific @Scheduled attribute (`zone = "${jobs.cleanup.zone:UTC}"`) jumps only to JOBS_CLEANUP_ZONE
+        val zoneOffset = javaText.indexOf("jobs.cleanup.zone") + 4
+        val zoneTargets = handler.getGotoDeclarationTargets(
+            myFixture.file.findElementAt(zoneOffset),
+            zoneOffset,
+            myFixture.editor
+        )
+        assertNotNull("Expected GotoDeclaration on @Scheduled zone placeholder", zoneTargets)
+        assertEquals(1, zoneTargets!!.size)
+        assertEquals("JOBS_CLEANUP_ZONE", (zoneTargets.first() as YAMLKeyValue).keyText)
+
+        // Clicking on `@Scheduled` annotation name must NOT hijack navigation
+        val schedAnnOffset = javaText.indexOf("@Scheduled(") + 3
+        assertNull(
+            "GotoDeclaration must NOT hijack @Scheduled annotation name",
+            handler.getGotoDeclarationTargets(myFixture.file.findElementAt(schedAnnOffset), schedAnnOffset, myFixture.editor)
+        )
+
+        // Gutter icons on Java file: 3 @ConditionalOnProperty + 5 @Scheduled with placeholders = 8 (staticCronNoProperty gets none)
+        val javaGutters = myFixture.findAllGutters()
+        assertEquals("Expected 8 gutter icons on @ConditionalOnProperty and @Scheduled annotations", 8, javaGutters.size)
+    }
+
+    fun testHybridPlaceholderAnnotationsKnownCustomAndExcluded() {
+        myFixture.addClass(
+            """
+            package org.springframework.kafka.annotation;
+            public @interface KafkaListener {
+                String[] topics() default {};
+                String groupId() default "";
+            }
+            """.trimIndent()
+        )
+        myFixture.addClass(
+            """
+            package org.springframework.cloud.openfeign;
+            public @interface FeignClient {
+                String name() default "";
+                String url() default "";
+            }
+            """.trimIndent()
+        )
+        myFixture.addClass(
+            """
+            package org.springframework.boot.autoconfigure.condition;
+            public @interface ConditionalOnExpression {
+                String value();
+            }
+            """.trimIndent()
+        )
+        myFixture.addClass(
+            """
+            package jakarta.validation.constraints;
+            public @interface Max {
+                long value();
+                String message() default "";
+            }
+            """.trimIndent()
+        )
+        myFixture.addClass(
+            """
+            package com.example;
+            public @interface CustomFlag {
+                String value();
+            }
+            """.trimIndent()
+        )
+
+        myFixture.configureByText(
+            "hybrid-cm.yaml",
+            """
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: hybrid-config
+            data:
+              KAFKA_ORDERS_TOPIC: "orders.v1"
+              KAFKA_GROUP_ID: "order-workers"
+              BILLING_SERVICE_URL: "https://billing.internal"
+              FEATURE_ALPHA: "true"
+              CUSTOM_EXISTING_KEY: "yes"
+              VALIDATED_VALUE: "should-be-ignored"
+            """.trimIndent()
+        )
+
+        myFixture.addFileToProject(
+            "src/HybridExample.java",
+            """
+            import com.example.CustomFlag;
+            import jakarta.validation.constraints.Max;
+            import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
+            import org.springframework.cloud.openfeign.FeignClient;
+            import org.springframework.kafka.annotation.KafkaListener;
+
+            @FeignClient(name = "billing", url = "${'$'}{billing.service.url}")
+            @ConditionalOnExpression("${'$'}{feature.alpha:false}")
+            public class HybridExample {
+
+                @Max(value = 100, message = "Value ${'$'}{validatedValue} exceeds limit")
+                private int count;
+
+                @KafkaListener(topics = {"${'$'}{kafka.orders.topic}", "${'$'}{kafka.missing.topic:dlq}"}, groupId = "${'$'}{kafka.group.id}")
+                public void onMessage(String msg) {}
+
+                @CustomFlag("${'$'}{custom.existing.key}")
+                public void customMatched() {}
+
+                @CustomFlag("${'$'}{custom.missing.key}")
+                public void customMissing() {}
+            }
+            """.trimIndent()
+        )
+
+        val usageIndex = UsageIndexService.getInstance(project)
+        for (key in listOf("KAFKA_ORDERS_TOPIC", "KAFKA_GROUP_ID", "BILLING_SERVICE_URL", "FEATURE_ALPHA", "CUSTOM_EXISTING_KEY")) {
+            assertEquals("Expected 1 usage for $key", 1, usageIndex.findUsagesForConfigMapKey(key).size)
+        }
+        assertTrue(
+            "jakarta.validation annotations must be excluded",
+            usageIndex.findUsagesForConfigMapKey("VALIDATED_VALUE").isEmpty()
+        )
+
+        myFixture.configureByFile("src/HybridExample.java")
+        val handler = ConfigMapGotoDeclarationHandler()
+        val text = myFixture.file.text
+
+        // Ctrl+Click on @KafkaListener topic literal -> jumps to KAFKA_ORDERS_TOPIC
+        val topicOffset = text.indexOf("kafka.orders.topic") + 4
+        val topicTargets = handler.getGotoDeclarationTargets(myFixture.file.findElementAt(topicOffset), topicOffset, myFixture.editor)
+        assertNotNull(topicTargets)
+        assertEquals("KAFKA_ORDERS_TOPIC", (topicTargets!!.first() as YAMLKeyValue).keyText)
+
+        // Ctrl+Click on @CustomFlag matched literal -> jumps to CUSTOM_EXISTING_KEY
+        val customOffset = text.indexOf("custom.existing.key") + 4
+        val customTargets = handler.getGotoDeclarationTargets(myFixture.file.findElementAt(customOffset), customOffset, myFixture.editor)
+        assertNotNull(customTargets)
+        assertEquals("CUSTOM_EXISTING_KEY", (customTargets!!.first() as YAMLKeyValue).keyText)
+
+        // Gutter icons:
+        // - @FeignClient (navigate), @ConditionalOnExpression (navigate), @KafkaListener (navigate), @CustomFlag matched (navigate)
+        // - @Max (excluded -> none), @CustomFlag missing (unknown annotation -> no '+' add icon)
+        val tooltips = myFixture.findAllGutters().mapNotNull { it.tooltipText }
+        assertEquals("Expected exactly 4 navigate gutter icons, got: $tooltips", 4, tooltips.size)
+        assertTrue(
+            "Unknown/custom missing annotation must NOT show Add '+' gutter icon, got: $tooltips",
+            tooltips.none { it.startsWith("Add '") }
+        )
     }
 }
