@@ -5,7 +5,7 @@ All notable changes to **K8s ConfigMap Navigator** will be documented in this fi
 ## [1.0.4] - 2026-12-22
 ### Added
 - **Spring `@ConditionalOnProperty` Support:** Indexes property usages from `prefix` + `name`/`value` (single string or array attributes), with bidirectional gutter icons, `Ctrl+Click` navigation, `Alt+F7` Find Usages, and **Add to K8s ConfigMap...** (pre-filling `havingValue` as the default value).
-- **Spring `@Scheduled` & `@Schedules` Support:** Indexes `${...}` property placeholders across `cron`, `zone`, `fixedDelayString`, `fixedRateString`, `initialDelayString`, and `scheduler` attributes, with bidirectional navigation and `:default` value pre-fill.
+- **Spring `@Scheduled` & `@Schedules` Support:** Indexes `${...}` property placeholders across `cron`, `zone`, `fixedDelayString`, `fixedRateString`, `initialDelayString`, and `scheduler` attributes, with bidirectional navigation and `:default` value pre-fill ([#15](https://github.com/jamilxt/k8s-configmap-navigator/issues/15)).
 - **Broad Spring & Custom Annotation Placeholder Support:** Full navigation, Find Usages, and **Add to K8s ConfigMap...** for `${...}` placeholders in `@ConditionalOnExpression`, `@KafkaListener`, `@RabbitListener`, `@JmsListener`, `@SqsListener`, `@FeignClient`, `@RequestMapping`/`@*Mapping`, `@CrossOrigin`, `@Retryable`, `@Backoff`, and `@PropertySource`, plus ConfigMap-matched usage navigation on custom annotations (excluding `java.lang.*`, `jakarta.validation.*`, `javax.validation.*`, `io.swagger.*`, and `org.junit.*`).
 
 ## [1.0.3] - 2026-11-24
