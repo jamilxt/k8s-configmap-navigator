@@ -47,6 +47,43 @@ class SpringCodeToConfigMapLineMarkerProvider : RelatedItemLineMarkerProvider() 
                         allowAddMarker = true,
                         defaultValue = defaultVal
                     )?.let { result.add(it) }
+                } else if (JvmUastUsageScanner.isConditionalOnPropertyAnnotation(uElement)) {
+                    val keys = JvmUastUsageScanner.extractConditionalOnPropertyEntries(uElement).map { it.second }
+                    if (keys.isEmpty()) return
+                    val defaultVal = uElement.findDeclaredAttributeValue("havingValue")
+                        ?.evaluateString()
+                        ?.takeIf { it.isNotEmpty() }
+                    ConfigMapMarkerHelper.buildMarkerForKeys(
+                        PsiTreeUtil.getDeepestFirst(element),
+                        keys,
+                        allowAddMarker = true,
+                        defaultValue = defaultVal
+                    )?.let { result.add(it) }
+                } else if (JvmUastUsageScanner.isScheduledAnnotation(uElement)) {
+                    val pairs = JvmUastUsageScanner.extractScheduledEntries(uElement).flatMap { it.second }
+                    val keys = pairs.map { it.first }
+                    if (keys.isEmpty()) return
+                    val defaultVal = pairs.firstOrNull { it.second != null }?.second
+                    ConfigMapMarkerHelper.buildMarkerForKeys(
+                        PsiTreeUtil.getDeepestFirst(element),
+                        keys,
+                        allowAddMarker = true,
+                        defaultValue = defaultVal
+                    )?.let { result.add(it) }
+                } else if (!JvmUastUsageScanner.isConfigurationPropertiesAnnotation(uElement) &&
+                    !JvmUastUsageScanner.isExcludedPlaceholderAnnotation(uElement)
+                ) {
+                    val pairs = JvmUastUsageScanner.extractPlaceholderAnnotationEntries(uElement).flatMap { it.second }
+                    val keys = pairs.map { it.first }
+                    if (keys.isEmpty()) return
+                    val allowAdd = JvmUastUsageScanner.isKnownPlaceholderAnnotation(uElement)
+                    val defaultVal = pairs.firstOrNull { it.second != null }?.second
+                    ConfigMapMarkerHelper.buildMarkerForKeys(
+                        PsiTreeUtil.getDeepestFirst(element),
+                        keys,
+                        allowAddMarker = allowAdd,
+                        defaultValue = defaultVal
+                    )?.let { result.add(it) }
                 }
             }
 

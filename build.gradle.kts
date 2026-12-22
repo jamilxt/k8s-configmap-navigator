@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.jamilxt.k8sconfigmap"
-version = "1.0.3"
+version = "1.0.4"
 
 repositories {
     mavenCentral()
@@ -49,6 +49,11 @@ intellijPlatform {
         name = "K8s ConfigMap Navigator"
         version = project.version.toString()
         changeNotes = """
+            <h3>1.0.4</h3>
+            <ul>
+                <li>Added usage indexing, bidirectional navigation, gutter icons, and <b>Add to K8s ConfigMap...</b> support for Spring's <code>@ConditionalOnProperty</code> (<code>prefix</code>, <code>name</code>/<code>value</code> single &amp; array attributes, and <code>havingValue</code> default pre-fill) and <code>@Scheduled</code> / <code>@Schedules</code> (<code>cron</code>, <code>zone</code>, <code>fixedDelayString</code>, <code>fixedRateString</code>, <code>initialDelayString</code>, etc.).</li>
+                <li>Added safe hybrid <code>${'$'}{...}</code> placeholder support across other Spring and JVM annotations: full navigation and <b>Add to ConfigMap</b> on <code>@ConditionalOnExpression</code>, <code>@KafkaListener</code>, <code>@RabbitListener</code>, <code>@JmsListener</code>, <code>@SqsListener</code>, <code>@FeignClient</code>, <code>@RequestMapping</code>/<code>@*Mapping</code>, <code>@CrossOrigin</code>, <code>@Retryable</code>, <code>@Backoff</code>, and <code>@PropertySource</code>, plus ConfigMap-matched navigation on custom annotations while excluding validation/Swagger/JUnit annotations.</li>
+            </ul>
             <h3>1.0.3</h3>
             <ul>
                 <li>Added <b>smart property-group placement</b> when adding keys via the <code>+</code> gutter icon or <b>Add to K8s ConfigMap...</b>, inserting new keys right after the matching prefix group while preserving indentation and inline comments.</li>

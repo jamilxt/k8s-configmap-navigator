@@ -9,6 +9,9 @@ import org.jetbrains.yaml.psi.YAMLKeyValue
 enum class UsageKind(val label: String) {
     VALUE_ANNOTATION("@Value"),
     CONFIGURATION_PROPERTIES("@ConfigurationProperties"),
+    CONDITIONAL_ON_PROPERTY("@ConditionalOnProperty"),
+    SCHEDULED_ANNOTATION("@Scheduled"),
+    ANNOTATION_PLACEHOLDER("Annotation"),
     CONFIG_PROPERTY("@ConfigProperty"),
     ENVIRONMENT_API("Environment"),
     SYSTEM_GETENV("System.getenv"),

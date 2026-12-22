@@ -24,6 +24,8 @@ import com.jamilxt.k8sconfigmap.settings.NavigatorSettings
 import org.jetbrains.uast.UAnnotation
 import org.jetbrains.uast.UCallExpression
 import org.jetbrains.uast.UClass
+import org.jetbrains.uast.UExpression
+import org.jetbrains.uast.UExpressionList
 import org.jetbrains.uast.UField
 import org.jetbrains.uast.UFile
 import org.jetbrains.uast.UMethod
@@ -37,7 +39,7 @@ import java.nio.file.Path
 
 /**
  * Optional UAST-based scanner for JVM languages (Java & Kotlin).
- * Supports Spring Boot (@Value, @ConfigurationProperties, Environment.getProperty),
+ * Supports Spring Boot (@Value, @ConfigurationProperties, @ConditionalOnProperty, @Scheduled, Environment.getProperty),
  * Quarkus / MicroProfile (@ConfigProperty), Micronaut (@Value), and System.getenv / System.getProperty.
  */
 class JvmUastUsageScanner : UsageScanner {
@@ -133,6 +135,26 @@ class JvmUastUsageScanner : UsageScanner {
             val name = expr?.evaluateString()
             if (!name.isNullOrBlank()) return listOf(name.trim())
         }
+        if (isConditionalOnPropertyAnnotation(annotation)) {
+            val entries = extractConditionalOnPropertyEntries(annotation)
+            if (entries.isEmpty()) return null
+            val matchingEntry = entries.firstOrNull { isElementInside(sourceElement, it.first.sourcePsi) }
+            if (matchingEntry != null) return listOf(matchingEntry.second)
+            val prefixExpr = annotation.findDeclaredAttributeValue("prefix")
+            if (isElementInside(sourceElement, prefixExpr?.sourcePsi)) {
+                return entries.map { it.second }.distinct()
+            }
+            if (requireAttributeValue) return null
+            return entries.map { it.second }.distinct()
+        }
+        if (isScheduledAnnotation(annotation)) {
+            val entries = extractScheduledEntries(annotation)
+            if (entries.isEmpty()) return null
+            val matchingEntry = entries.firstOrNull { isElementInside(sourceElement, it.first.sourcePsi) }
+            if (matchingEntry != null) return matchingEntry.second.map { it.first }.distinct()
+            if (requireAttributeValue) return null
+            return entries.flatMap { entry -> entry.second.map { it.first } }.distinct()
+        }
         if (isConfigurationPropertiesAnnotation(annotation)) {
             val method = annotation.uastParent as? UMethod
             if (method != null) {
@@ -143,6 +165,16 @@ class JvmUastUsageScanner : UsageScanner {
                 val keys = resolveBeanConfigPropertiesKeys(method)
                 if (keys.isNotEmpty()) return keys
             }
+            return null
+        }
+        if (!isExcludedPlaceholderAnnotation(annotation)) {
+            if (!requireAttributeValue && !isKnownPlaceholderAnnotation(annotation)) return null
+            val entries = extractPlaceholderAnnotationEntries(annotation)
+            if (entries.isEmpty()) return null
+            val matchingEntry = entries.firstOrNull { isElementInside(sourceElement, it.first.sourcePsi) }
+            if (matchingEntry != null) return matchingEntry.second.map { it.first }.distinct()
+            if (requireAttributeValue) return null
+            return entries.flatMap { entry -> entry.second.map { it.first } }.distinct()
         }
         return null
     }
@@ -219,6 +251,16 @@ class JvmUastUsageScanner : UsageScanner {
         if (isConfigPropertyAnnotation(annotation)) {
             return annotation.findDeclaredAttributeValue("defaultValue")?.evaluateString()
         }
+        if (isConditionalOnPropertyAnnotation(annotation)) {
+            return annotation.findDeclaredAttributeValue("havingValue")?.evaluateString()?.takeIf { it.isNotEmpty() }
+        }
+        if (isScheduledAnnotation(annotation) || isKnownPlaceholderAnnotation(annotation)) {
+            return extractPlaceholderAnnotationEntries(annotation)
+                .asSequence()
+                .flatMap { it.second.asSequence() }
+                .firstOrNull { it.second != null }
+                ?.second
+        }
         return null
     }
 
@@ -247,6 +289,31 @@ class JvmUastUsageScanner : UsageScanner {
                     val anchor = expr?.sourcePsi ?: node.sourcePsi
                     if (!name.isNullOrEmpty() && anchor != null) {
                         emit(sink, pointerManager, name, UsageKind.CONFIG_PROPERTY, fileName, anchor)
+                    }
+                } else if (isConditionalOnPropertyAnnotation(node)) {
+                    for ((expr, fullKey) in extractConditionalOnPropertyEntries(node)) {
+                        val anchor = expr.sourcePsi ?: node.sourcePsi
+                        if (anchor != null) {
+                            emit(sink, pointerManager, fullKey, UsageKind.CONDITIONAL_ON_PROPERTY, fileName, anchor)
+                        }
+                    }
+                } else if (isScheduledAnnotation(node)) {
+                    for ((expr, pairs) in extractScheduledEntries(node)) {
+                        val anchor = expr.sourcePsi ?: node.sourcePsi
+                        if (anchor != null) {
+                            for ((placeholder, _) in pairs) {
+                                emit(sink, pointerManager, placeholder, UsageKind.SCHEDULED_ANNOTATION, fileName, anchor)
+                            }
+                        }
+                    }
+                } else if (!isConfigurationPropertiesAnnotation(node) && !isExcludedPlaceholderAnnotation(node)) {
+                    for ((expr, pairs) in extractPlaceholderAnnotationEntries(node)) {
+                        val anchor = expr.sourcePsi ?: node.sourcePsi
+                        if (anchor != null) {
+                            for ((placeholder, _) in pairs) {
+                                emit(sink, pointerManager, placeholder, UsageKind.ANNOTATION_PLACEHOLDER, fileName, anchor)
+                            }
+                        }
                     }
                 }
                 return super.visitAnnotation(node)
@@ -376,6 +443,57 @@ class JvmUastUsageScanner : UsageScanner {
             "io.micronaut.context.annotation.ConfigurationProperties"
         )
         private const val MICROPROFILE_CONFIG_PROPERTY_FQN = "org.eclipse.microprofile.config.inject.ConfigProperty"
+        private const val CONDITIONAL_ON_PROPERTY_FQN = "org.springframework.boot.autoconfigure.condition.ConditionalOnProperty"
+        private const val SCHEDULED_FQN = "org.springframework.scheduling.annotation.Scheduled"
+
+        private val KNOWN_PLACEHOLDER_ANNOTATION_FQNS = setOf(
+            "org.springframework.boot.autoconfigure.condition.ConditionalOnExpression",
+            "org.springframework.kafka.annotation.KafkaListener",
+            "org.springframework.amqp.rabbit.annotation.RabbitListener",
+            "org.springframework.jms.annotation.JmsListener",
+            "io.awspring.cloud.sqs.annotation.SqsListener",
+            "org.springframework.cloud.aws.messaging.listener.annotation.SqsListener",
+            "org.springframework.cloud.openfeign.FeignClient",
+            "org.springframework.web.bind.annotation.RequestMapping",
+            "org.springframework.web.bind.annotation.GetMapping",
+            "org.springframework.web.bind.annotation.PostMapping",
+            "org.springframework.web.bind.annotation.PutMapping",
+            "org.springframework.web.bind.annotation.DeleteMapping",
+            "org.springframework.web.bind.annotation.PatchMapping",
+            "org.springframework.web.bind.annotation.CrossOrigin",
+            "org.springframework.retry.annotation.Retryable",
+            "org.springframework.retry.annotation.Backoff",
+            "org.springframework.context.annotation.PropertySource"
+        )
+
+        private val KNOWN_PLACEHOLDER_ANNOTATION_PREFIXES = listOf(
+            "@ConditionalOnExpression",
+            "@KafkaListener",
+            "@RabbitListener",
+            "@JmsListener",
+            "@SqsListener",
+            "@FeignClient",
+            "@RequestMapping",
+            "@GetMapping",
+            "@PostMapping",
+            "@PutMapping",
+            "@DeleteMapping",
+            "@PatchMapping",
+            "@CrossOrigin",
+            "@Retryable",
+            "@Backoff",
+            "@PropertySource"
+        )
+
+        private val EXCLUDED_ANNOTATION_PREFIXES = listOf(
+            "java.lang.",
+            "jakarta.validation.",
+            "javax.validation.",
+            "io.swagger.",
+            "org.junit."
+        )
+
+        private val VALID_PLACEHOLDER_KEY_REGEX = Regex("""^[A-Za-z0-9_.\-\[\]]+$""")
 
         private val BEAN_CONFIG_PREFIXES_KEY =
             Key.create<CachedValue<Map<String, List<String>>>>("k8sConfigMap.beanConfigPropertiesPrefixes")
@@ -402,6 +520,87 @@ class JvmUastUsageScanner : UsageScanner {
             val fqn = annotation.qualifiedName
             if (fqn in CONFIG_PROPS_FQNS) return true
             return fqn == null && annotation.sourcePsi?.text?.startsWith("@ConfigurationProperties") == true
+        }
+
+        fun isConditionalOnPropertyAnnotation(annotation: UAnnotation): Boolean {
+            val fqn = annotation.qualifiedName
+            if (fqn == CONDITIONAL_ON_PROPERTY_FQN) return true
+            return fqn == null && annotation.sourcePsi?.text?.startsWith("@ConditionalOnProperty") == true
+        }
+
+        fun isScheduledAnnotation(annotation: UAnnotation): Boolean {
+            val fqn = annotation.qualifiedName
+            if (fqn == SCHEDULED_FQN) return true
+            return fqn == null && annotation.sourcePsi?.text?.startsWith("@Scheduled") == true
+        }
+
+        fun isKnownPlaceholderAnnotation(annotation: UAnnotation): Boolean {
+            val fqn = annotation.qualifiedName
+            if (fqn in KNOWN_PLACEHOLDER_ANNOTATION_FQNS) return true
+            if (fqn != null) return false
+            val text = annotation.sourcePsi?.text ?: return false
+            return KNOWN_PLACEHOLDER_ANNOTATION_PREFIXES.any { text.startsWith(it) }
+        }
+
+        fun isExcludedPlaceholderAnnotation(annotation: UAnnotation): Boolean {
+            val fqn = annotation.qualifiedName ?: return false
+            return EXCLUDED_ANNOTATION_PREFIXES.any { fqn.startsWith(it) }
+        }
+
+        fun extractStringAttributeValues(expr: UExpression?): List<Pair<UExpression, String>> {
+            if (expr == null) return emptyList()
+            expr.evaluateString()?.let { return listOf(expr to it) }
+            return when (expr) {
+                is UCallExpression -> expr.valueArguments.mapNotNull { arg ->
+                    arg.evaluateString()?.let { arg to it }
+                }
+                is UExpressionList -> expr.expressions.mapNotNull { arg ->
+                    arg.evaluateString()?.let { arg to it }
+                }
+                else -> emptyList()
+            }
+        }
+
+        fun extractConditionalOnPropertyEntries(annotation: UAnnotation): List<Pair<UExpression, String>> {
+            val prefix = annotation.findDeclaredAttributeValue("prefix")
+                ?.evaluateString()
+                ?.trim()
+                ?.trimEnd('.')
+                .orEmpty()
+            val nameExpr = annotation.findDeclaredAttributeValue("name")
+            val valueExpr = annotation.findDeclaredAttributeValue("value")
+                ?: if (nameExpr == null) {
+                    annotation.attributeValues.firstOrNull { it.name == null || it.name == "value" }?.expression
+                } else {
+                    null
+                }
+
+            val rawEntries = extractStringAttributeValues(nameExpr) + extractStringAttributeValues(valueExpr)
+            val result = mutableListOf<Pair<UExpression, String>>()
+            for ((expr, rawName) in rawEntries) {
+                val cleanName = rawName.trim().trimStart('.')
+                if (cleanName.isEmpty()) continue
+                val fullKey = if (prefix.isBlank()) cleanName else "$prefix.$cleanName"
+                result.add(expr to fullKey)
+            }
+            return result
+        }
+
+        fun extractScheduledEntries(annotation: UAnnotation): List<Pair<UExpression, List<Pair<String, String?>>>> =
+            extractPlaceholderAnnotationEntries(annotation)
+
+        fun extractPlaceholderAnnotationEntries(annotation: UAnnotation): List<Pair<UExpression, List<Pair<String, String?>>>> {
+            val result = mutableListOf<Pair<UExpression, List<Pair<String, String?>>>>()
+            for (attr in annotation.attributeValues) {
+                for ((expr, rawText) in extractStringAttributeValues(attr.expression)) {
+                    val pairs = PropertyKeyNormalizer.extractPlaceholdersWithDefaults(rawText)
+                        .filter { VALID_PLACEHOLDER_KEY_REGEX.matches(it.first) }
+                    if (pairs.isNotEmpty()) {
+                        result.add(expr to pairs)
+                    }
+                }
+            }
+            return result
         }
 
         fun extractKeysFromAnnotations(annotations: List<UAnnotation>): List<String> {
